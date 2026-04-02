@@ -1,0 +1,20 @@
+extraEnvVars:
+  - name: LOCALSTACK_AUTH_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: localstack-auth
+        key: token
+  - name: SERVICES
+    value: "s3,dynamodb,sqs,cloudwatch,logs"
+
+service:
+  type: NodePort
+
+ingress:
+  enabled: true
+  ingressClassName: nginx
+  hosts:
+    - host: midominio.local
+      paths:
+        - path: /
+          pathType: Prefix
