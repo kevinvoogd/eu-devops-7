@@ -15,7 +15,7 @@ terraform {
     secret_key = "test"
 
     endpoints = {
-      s3 = "http://midominio.local"
+      s3 = "http://localhost:31566"
     }
 
     skip_credentials_validation = true
@@ -35,11 +35,11 @@ provider "aws" {
   skip_requesting_account_id  = true
 
   endpoints {
-    s3 = "http://midominio.local"
-    dynamodb = "http://midominio.local"
-    sqs = "http://midominio.local"
-    cloudwatch = "http://midominio.local"
-    logs       = "http://midominio.local"
+    s3 = "http://localhost:31566"
+    dynamodb = "http://localhost:31566"
+    sqs = "http://localhost:31566"
+    cloudwatch = "http://localhost:31566"
+    logs       = "http://localhost:31566"
   }
 }
 

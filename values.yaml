@@ -8,11 +8,11 @@ extraEnvVars:
     value: "s3,dynamodb,sqs,cloudwatch,logs"
 
 service:
-  type: NodePort
+  type: ClusterIP
 
 ingress:
   enabled: true
-  ingressClassName: nginx
+  ingressClassName: traefik
   hosts:
     - host: midominio.local
       paths:
