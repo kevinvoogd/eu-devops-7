@@ -1,0 +1,231 @@
+name: Infra Localstack CI
+run-name: ${{ github.actor }} infra-localstack
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      trigger_app_pipeline:
+        description: Trigger deploy workflow in app repository
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-deploy-verify:
+    runs-on: self-hosted
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: eu-west-1
+      LOCALSTACK_NAMESPACE: eudevops7
+      LOCALSTACK_HOST: midominio.local
+      TF_IN_AUTOMATION: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Verificar o instalar k3s
+        run: |
+          set -euo pipefail
+
+          if ! command -v k3s >/dev/null 2>&1 || ! systemctl is-active --quiet k3s; then
+            echo "k3s no encontrado o detenido. Instalando/iniciando k3s..."
+            curl -sfL https://get.k3s.io | sh -
+          fi
+
+          sudo chmod 644 /etc/rancher/k3s/k3s.yaml
+          echo "KUBECONFIG=/etc/rancher/k3s/k3s.yaml" >> "$GITHUB_ENV"
+          kubectl get nodes
+          kubectl wait --for=condition=Ready node --all --timeout=120s
+
+      - name: Verificar herramientas base
+        run: |
+          set -euo pipefail
+          command -v kubectl
+          command -v helm
+          command -v terraform
+          command -v aws
+          command -v curl
+
+      - name: Agregar hostname local para ingress
+        run: |
+          set -euo pipefail
+          if ! grep -q "[[:space:]]$LOCALSTACK_HOST$" /etc/hosts; then
+            echo "127.0.0.1 $LOCALSTACK_HOST" | sudo tee -a /etc/hosts
+          fi
+          grep "$LOCALSTACK_HOST" /etc/hosts
+
+      - name: Crear namespace y secreto de Localstack
+        run: |
+          set -euo pipefail
+          kubectl create namespace "$LOCALSTACK_NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic localstack-auth \
+            --namespace "$LOCALSTACK_NAMESPACE" \
+            --from-literal=token="${{ secrets.LOCALSTACK_AUTH_TOKEN }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Desplegar Localstack en Kubernetes
+        run: |
+          set -euo pipefail
+          helm repo add localstack https://localstack.github.io/helm-charts
+          helm repo update
+          helm upgrade --install localstack localstack/localstack \
+            --namespace "$LOCALSTACK_NAMESPACE" \
+            --create-namespace \
+            --values ./values.yaml
+
+      - name: Verificar deployment, service e ingress
+        run: |
+          set -euo pipefail
+          kubectl rollout status deployment/localstack -n "$LOCALSTACK_NAMESPACE" --timeout=240s
+          kubectl get svc -n "$LOCALSTACK_NAMESPACE"
+          kubectl get ingress -n "$LOCALSTACK_NAMESPACE"
+
+      - name: Esperar salud de Localstack por hostname
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 45); do
+            if curl -fsS "http://$LOCALSTACK_HOST/_localstack/health" >/tmp/localstack-health.json; then
+              cat /tmp/localstack-health.json
+              exit 0
+            fi
+            echo "Intento $i/45"
+            sleep 4
+          done
+          kubectl get all -n "$LOCALSTACK_NAMESPACE"
+          exit 1
+
+      - name: Forzar activacion de servicios Localstack
+        run: |
+          set -euo pipefail
+          aws --endpoint-url "http://$LOCALSTACK_HOST" s3 ls
+          aws --endpoint-url "http://$LOCALSTACK_HOST" dynamodb list-tables --region "$AWS_DEFAULT_REGION"
+          aws --endpoint-url "http://$LOCALSTACK_HOST" sqs list-queues --region "$AWS_DEFAULT_REGION"
+          aws --endpoint-url "http://$LOCALSTACK_HOST" logs describe-log-groups --region "$AWS_DEFAULT_REGION"
+
+      - name: Crear bucket S3 para estado remoto Terraform
+        run: |
+          set -euo pipefail
+          if aws --endpoint-url "http://$LOCALSTACK_HOST" s3api head-bucket --bucket la-huella-remote-state 2>/dev/null; then
+            echo "Bucket la-huella-remote-state ya existe"
+          else
+            aws --endpoint-url "http://$LOCALSTACK_HOST" s3api create-bucket \
+              --bucket la-huella-remote-state \
+              --region "$AWS_DEFAULT_REGION" \
+              --create-bucket-configuration "LocationConstraint=$AWS_DEFAULT_REGION"
+          fi
+
+      - name: Terraform init y apply
+        run: |
+          set -euo pipefail
+          terraform --version
+          terraform init -upgrade
+          terraform apply -auto-approve
+
+      - name: Inicializar recursos solo si no estan inicializados
+        run: |
+          set -euo pipefail
+          if [ ! -x localstack-init/02-insert-sample-data.sh ]; then
+            echo "Script localstack-init/02-insert-sample-data.sh no existe o no es ejecutable. Se omite."
+            exit 0
+          fi
+
+          current_count="0"
+          if aws --endpoint-url "http://$LOCALSTACK_HOST" dynamodb describe-table --table-name la-huella-products --region "$AWS_DEFAULT_REGION" >/dev/null 2>&1; then
+            current_count=$(aws --endpoint-url "http://$LOCALSTACK_HOST" dynamodb scan \
+              --table-name la-huella-products \
+              --region "$AWS_DEFAULT_REGION" \
+              --select COUNT \
+              --query Count \
+              --output text || echo "0")
+          fi
+
+          if [ "${current_count:-0}" -gt 0 ]; then
+            echo "Recursos ya inicializados (la-huella-products tiene $current_count items)."
+          else
+            echo "Recursos no inicializados. Ejecutando script..."
+            bash localstack-init/02-insert-sample-data.sh
+          fi
+
+      - name: Validar permiso para lanzar pipeline de app
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.trigger_app_pipeline }}
+        env:
+          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          APP_REPO: ${{ secrets.APP_REPO }}
+          APP_WORKFLOW_FILE: ${{ secrets.APP_WORKFLOW_FILE }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          test -n "$APP_REPO"
+          test -n "$APP_WORKFLOW_FILE"
+
+          curl -fsS \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$APP_REPO/actions/workflows/$APP_WORKFLOW_FILE" >/tmp/app-workflow.json
+          cat /tmp/app-workflow.json
+
+      - name: Disparar workflow de despliegue del repo de app
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.trigger_app_pipeline }}
+        env:
+          GH_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+          APP_REPO: ${{ secrets.APP_REPO }}
+          APP_WORKFLOW_FILE: ${{ secrets.APP_WORKFLOW_FILE }}
+          APP_REF: ${{ secrets.APP_REF }}
+        run: |
+          set -euo pipefail
+          ref_value="${APP_REF:-main}"
+
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$APP_REPO/actions/workflows/$APP_WORKFLOW_FILE/dispatches" \
+            -d "{\"ref\":\"$ref_value\"}"
+
+          echo "Workflow disparado en $APP_REPO ($APP_WORKFLOW_FILE, ref=$ref_value)."
+
+      - name: Verificacion final
+        run: |
+          set -euo pipefail
+          curl -fsS "http://$LOCALSTACK_HOST/_localstack/health"
+          aws --endpoint-url "http://$LOCALSTACK_HOST" s3api list-buckets --query 'Buckets[].Name'
+          aws --endpoint-url "http://$LOCALSTACK_HOST" dynamodb list-tables --region "$AWS_DEFAULT_REGION" --query 'TableNames'
+          aws --endpoint-url "http://$LOCALSTACK_HOST" sqs list-queues --region "$AWS_DEFAULT_REGION" --query 'QueueUrls'
+          aws --endpoint-url "http://$LOCALSTACK_HOST" logs describe-log-groups --region "$AWS_DEFAULT_REGION" --query 'logGroups[].logGroupName'
+
+      - name: Guardar resumen para evidencia
+        if: always()
+        run: |
+          {
+            echo "# Evidencia de ejecucion"
+            echo ""
+            echo "- Workflow: $GITHUB_WORKFLOW"
+            echo "- Run ID: $GITHUB_RUN_ID"
+            echo "- Actor: $GITHUB_ACTOR"
+            echo "- Branch/Ref: $GITHUB_REF"
+            echo "- Fecha: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo ""
+            echo "## Comandos de validacion final"
+            echo ""
+            echo "- curl http://$LOCALSTACK_HOST/_localstack/health"
+            echo "- aws --endpoint-url http://$LOCALSTACK_HOST s3api list-buckets"
+            echo "- aws --endpoint-url http://$LOCALSTACK_HOST dynamodb list-tables"
+            echo "- aws --endpoint-url http://$LOCALSTACK_HOST sqs list-queues"
+            echo "- aws --endpoint-url http://$LOCALSTACK_HOST logs describe-log-groups"
+          } > workflow-evidencia.md
+
+      - name: Subir evidencia
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workflow-evidencia
+          path: workflow-evidencia.md
