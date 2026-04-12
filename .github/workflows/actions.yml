@@ -178,7 +178,7 @@ jobs:
             echo "Recursos ya inicializados (la-huella-products tiene $current_count items)."
           else
             echo "Recursos no inicializados. Ejecutando script..."
-            bash localstack-init/02-insert-sample-data.sh
+            LOCALSTACK_ENDPOINT="http://$LOCALSTACK_HOST" bash localstack-init/02-insert-sample-data.sh
           fi
 
       - name: Validar permiso para lanzar pipeline de app

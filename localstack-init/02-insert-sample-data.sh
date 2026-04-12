@@ -7,11 +7,16 @@ echo "🌱 Insertando datos de ejemplo en LocalStack..."
 
 # Configuración de variables
 REGION="eu-west-1"
+LOCALSTACK_ENDPOINT="${LOCALSTACK_ENDPOINT:-http://localhost:4566}"
 
-if ! command -v awslocal >/dev/null 2>&1; then
-    echo "❌ awslocal no está instalado o no está en PATH"
+if ! command -v aws >/dev/null 2>&1; then
+    echo "❌ aws cli no está instalado o no está en PATH"
     exit 1
 fi
+
+aws_local() {
+    aws --endpoint-url "$LOCALSTACK_ENDPOINT" "$@"
+}
 
 # Función para verificar si un comando fue exitoso
 check_command() {
@@ -26,7 +31,7 @@ check_command() {
 # Productos de ejemplo
 echo "📦 Insertando productos de ejemplo..."
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-products \
     --item '{
         "id": {"S": "prod-001"},
@@ -39,7 +44,7 @@ awslocal dynamodb put-item \
     }' \
     --region $REGION
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-products \
     --item '{
         "id": {"S": "prod-002"},
@@ -52,7 +57,7 @@ awslocal dynamodb put-item \
     }' \
     --region $REGION
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-products \
     --item '{
         "id": {"S": "prod-003"},
@@ -70,7 +75,7 @@ check_command "Productos de ejemplo insertados"
 # Comentarios de ejemplo con diferentes sentimientos
 echo "💬 Insertando comentarios de ejemplo..."
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-comments \
     --item '{
         "id": {"S": "comment-001"},
@@ -86,7 +91,7 @@ awslocal dynamodb put-item \
     }' \
     --region $REGION
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-comments \
     --item '{
         "id": {"S": "comment-002"},
@@ -102,7 +107,7 @@ awslocal dynamodb put-item \
     }' \
     --region $REGION
 
-awslocal dynamodb put-item \
+aws_local dynamodb put-item \
     --table-name la-huella-comments \
     --item '{
         "id": {"S": "comment-003"},
@@ -125,4 +130,4 @@ echo "📋 Datos insertados:"
 echo "   - 3 productos: Zapatillas Running Pro, Botas Montaña Explorer, Sandalias Verano Comfort"
 echo "   - 3 comentarios: 1 positivo, 1 negativo, 1 neutral"
 echo ""
-echo "🔗 Acceso a LocalStack: http://localhost:4566"
+echo "🔗 Acceso a LocalStack: $LOCALSTACK_ENDPOINT"
