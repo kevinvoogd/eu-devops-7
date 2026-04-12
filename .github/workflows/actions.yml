@@ -37,12 +37,30 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! command -v k3s >/dev/null 2>&1 || ! systemctl is-active --quiet k3s; then
-            echo "k3s no encontrado o detenido. Instalando/iniciando k3s..."
-            curl -sfL https://get.k3s.io | sh -
+          has_sudo="false"
+          if sudo -n -v >/dev/null 2>&1; then
+            has_sudo="true"
           fi
 
-          sudo chmod 644 /etc/rancher/k3s/k3s.yaml
+          if ! command -v k3s >/dev/null 2>&1 || ! systemctl is-active --quiet k3s; then
+            if [ "$has_sudo" != "true" ]; then
+              echo "k3s no esta disponible y el runner no tiene sudo sin password (NOPASSWD)."
+              echo "Configura NOPASSWD o preinstala k3s y vuelve a ejecutar."
+              exit 1
+            fi
+            echo "k3s no encontrado o detenido. Instalando/iniciando k3s..."
+            curl -sfL https://get.k3s.io | sudo -n sh -
+          fi
+
+          if [ ! -r /etc/rancher/k3s/k3s.yaml ]; then
+            if [ "$has_sudo" != "true" ]; then
+              echo "No se puede leer /etc/rancher/k3s/k3s.yaml y no hay sudo NOPASSWD."
+              echo "Otorga permiso de lectura al usuario del runner o configura NOPASSWD."
+              exit 1
+            fi
+            sudo -n chmod 644 /etc/rancher/k3s/k3s.yaml
+          fi
+
           echo "KUBECONFIG=/etc/rancher/k3s/k3s.yaml" >> "$GITHUB_ENV"
           kubectl get nodes
           kubectl wait --for=condition=Ready node --all --timeout=120s
@@ -59,9 +77,16 @@ jobs:
       - name: Agregar hostname local para ingress
         run: |
           set -euo pipefail
+
           if ! grep -q "[[:space:]]$LOCALSTACK_HOST$" /etc/hosts; then
-            echo "127.0.0.1 $LOCALSTACK_HOST" | sudo tee -a /etc/hosts
+            if ! sudo -n -v >/dev/null 2>&1; then
+              echo "Falta entrada $LOCALSTACK_HOST en /etc/hosts y no hay sudo NOPASSWD para agregarla."
+              echo "Agrega manualmente: 127.0.0.1 $LOCALSTACK_HOST"
+              exit 1
+            fi
+            echo "127.0.0.1 $LOCALSTACK_HOST" | sudo -n tee -a /etc/hosts
           fi
+
           grep "$LOCALSTACK_HOST" /etc/hosts
 
       - name: Crear namespace y secreto de Localstack
